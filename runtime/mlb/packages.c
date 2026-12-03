@@ -65,7 +65,11 @@ typedef struct pollfd WSAPOLLFD;
 #define WSAENOTSOCK ENOTSOCK
 #define _stricmp strcasecmp
 #define Sleep(ms) plat_sleep_ms(ms)
+#ifdef __APPLE__
+#define SEND_FLAGS 0
+#else
 #define SEND_FLAGS MSG_NOSIGNAL   // a closed peer is an error return, not SIGPIPE
+#endif
 #define PATH_SEP "/"
 #define BUNDLED_PYTHON "/packages/python/bin/python3"
 #endif

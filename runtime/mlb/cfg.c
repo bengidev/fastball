@@ -44,7 +44,11 @@ static const CfgMeta metas[] = {
     // TotK Recomp's rows (cfg.c @ ae30a61); the TotK-only ones are read by nothing here
     // Screen
     {"FULLSCREEN", "0", "0|1", LIVE}, {"WINDOW_SIZE", "1920x1080", NULL, LIVE},
+#ifdef __APPLE__
+    {"VK_PRESENT", "immediate", "mailbox|fifo|immediate", LIVE}, {"GPU_INDEX", "", NULL, RESTART},
+#else
     {"VK_PRESENT", "mailbox", "mailbox|fifo|immediate", LIVE}, {"GPU_INDEX", "", NULL, RESTART},
+#endif
     {"PERF_OVERLAY", "off", "off|fps|full", LIVE},
     {"OUTPUT_RES", "1920x1080", NULL, RESTART}, {"RENDER_SCALE", "game", "game|100|125|150", RESTART},   // fastball: resolution.c (200 ran out of a game heap)
     // fastball: UPSCALER bilinear by default (the game's own look); fsr: vk_fsr.c, on the 3D scene and the present
@@ -76,7 +80,11 @@ static const CfgMeta metas[] = {
     // Without it a window image is free only one period after its present, so a frame that runs a little long misses
     // its slot; with it the game draws the next frame while the previous one waits for its turn.
     // fastball: FPS_LIMIT 60 the game's own; any other rate through the game's frame timer (framerate.c)
+#ifdef __APPLE__
+    {"FPS_LIMIT", "display", "30|40|45|60|90|120|144|165|240|display", LIVE}, {"FPS60", "1", "0|1", LIVE}, {"FRAME_QUEUE", "1", "0|1", LIVE},
+#else
     {"FPS_LIMIT", "60", "30|40|45|60|90|120|144|165|240|display", LIVE}, {"FPS60", "1", "0|1", LIVE}, {"FRAME_QUEUE", "1", "0|1", LIVE},
+#endif
     {"REALTIME", "1", "0|1", RESTART}, {"CLOTH_REALTIME", "1", "0|1", RESTART},
     {"MODS_REBUILD", "auto", "auto|off", RESTART},
     {"HIGHFPS_FIX", "1", "0|1", RESTART},
@@ -118,7 +126,11 @@ static const CfgMeta metas[] = {
     {"BIND_SKIP", "1", "0|1", RESTART}, {"SHADER_MEMO", "1", "0|1", RESTART}, {"PIPE_MEMO", "1", "0|1", RESTART}, {"TEX_MEMO", "1", "0|1", RESTART},
     {"VB_USED", "1", "0|1", RESTART},
     {"DESC_TEMPLATE", "1", "0|1", RESTART},
+#ifdef __APPLE__
+    {"PUSH_SKIP", "1", "0|1", RESTART}, {"SPLIT_DRAWS", "0", "0..1000", RESTART},
+#else
     {"PUSH_SKIP", "1", "0|1", RESTART}, {"SPLIT_DRAWS", "64", "0..1000", RESTART},
+#endif
     {"SPLIT_US", "1000", "0..20000", RESTART},
     // Vulkan
     {"VK_VALIDATION", "0", "0|1", RESTART}, {"VK_DYN_VERTEX", "", "0|1", RESTART},

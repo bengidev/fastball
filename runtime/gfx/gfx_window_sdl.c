@@ -146,13 +146,21 @@ static int is_fullscreen(void) { return (SDL_GetWindowFlags(g_win) & SDL_WINDOW_
 
 // The display scale as a DPI, 96 at 100% (the menu's text size floor); 96 before the window exists.
 unsigned gfx_window_dpi(void) {
+#ifdef __APPLE__
+    float scale = g_win ? SDL_GetWindowPixelDensity(g_win) : 0;
+#else
     float scale = g_win ? SDL_GetWindowDisplayScale(g_win) : 0;
+#endif
     return scale > 0 ? (unsigned)(scale * 96 + 0.5f) : 96;
 }
 
 // The window's size in its units for w x h pixels.
 static void set_pixel_size(int w, int h) {
+#ifdef __APPLE__
+    float scale = SDL_GetWindowPixelDensity(g_win);
+#else
     float scale = SDL_GetWindowDisplayScale(g_win);
+#endif
     if (!(scale > 0)) scale = 1;
     SDL_SetWindowSize(g_win, (int)(w / scale + 0.5f), (int)(h / scale + 0.5f));
 }
@@ -201,8 +209,15 @@ int gfx_window_monitor_size(int *w, int *h) {
     if (!g_win) return 0;
     const SDL_DisplayMode *m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(g_win));
     if (!m) return 0;
+#ifdef __APPLE__
+    float d = SDL_GetWindowPixelDensity(g_win);
+    if (!(d > 0)) d = 1;
+    *w = (int)(m->w * d + 0.5f);
+    *h = (int)(m->h * d + 0.5f);
+#else
     *w = (int)(m->w * m->pixel_density + 0.5f);
     *h = (int)(m->h * m->pixel_density + 0.5f);
+#endif
     return 1;
 }
 
@@ -293,8 +308,69 @@ static void video_start(void *arg) {
     plat_event_wait(&g_video_ready);
 }
 
+#ifdef __APPLE__
+#include <pthread.h>
+typedef struct {
+    int (*fn)(void *);
+    void *arg;
+    int rc;
+    volatile int done;
+} DarwinWorker;
+
+static void *darwin_worker_entry(void *p) {
+    DarwinWorker *w = p;
+    w->rc = w->fn(w->arg);
+    __atomic_store_n(&w->done, 1, __ATOMIC_RELEASE);
+    if (g_ev_base) {
+        SDL_Event ev = {0};
+        ev.type = g_ev_base + EV_CLOSE;
+        SDL_PushEvent(&ev);
+    }
+    return NULL;
+}
+
+int gfx_window_darwin_run(int (*worker)(void *), void *arg) {
+    plat_event_init(&g_video_ready, 1, 0);
+    g_window_tid = plat_thread_id();
+    SDL_SetHint(SDL_HINT_APP_ID, "fastball");
+    SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "0");
+    g_video_ok = SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO);
+    if (!g_video_ok) rt_log("gfx: SDL video init failed (%s)", SDL_GetError());
+    else if (!SDL_Vulkan_LoadLibrary(NULL)) {
+        rt_log("gfx: SDL cannot load Vulkan (%s)", SDL_GetError());
+        g_video_ok = 0;
+    } else {
+        g_ev_base = SDL_RegisterEvents(EV_COUNT);
+        rt_log("gfx: SDL %d.%d.%d, video driver %s", SDL_VERSIONNUM_MAJOR(SDL_GetVersion()),
+               SDL_VERSIONNUM_MINOR(SDL_GetVersion()), SDL_VERSIONNUM_MICRO(SDL_GetVersion()), SDL_GetCurrentVideoDriver());
+    }
+    plat_event_set(&g_video_ready);
+
+    DarwinWorker w = {.fn = worker, .arg = arg, .rc = 1, .done = 0};
+    pthread_t pt;
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, 8u << 20);
+    pthread_create(&pt, &a, darwin_worker_entry, &w);
+    pthread_attr_destroy(&a);
+
+    if (g_video_ok) {
+        while (!__atomic_load_n(&w.done, __ATOMIC_ACQUIRE)) {
+            SDL_Event e;
+            if (SDL_WaitEventTimeout(&e, 50)) handle(&e);
+        }
+    }
+    pthread_join(pt, NULL);
+    return w.rc;
+}
+#endif
+
 static int video_up(void) {
+#ifdef __APPLE__
+    plat_event_wait(&g_video_ready);
+#else
     plat_once(&g_thread_once, video_start, NULL);
+#endif
     return g_video_ok;
 }
 
@@ -322,7 +398,14 @@ static void open_window(void *arg) {
     (void)arg;
     int w, h;
     gfx_cfg_window_size(&w, &h);
-    g_win = SDL_CreateWindow("MLB The Show 26 (fastball)", w, h, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE;
+#ifdef __APPLE__
+    const char *hidpi = cfg_get("HIDPI");
+    if (hidpi && !strcmp(hidpi, "1")) flags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#else
+    flags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#endif
+    g_win = SDL_CreateWindow("MLB The Show 26 (fastball)", w, h, flags);
     if (!g_win) {
         rt_log("gfx: SDL_CreateWindow failed (%s)", SDL_GetError());
         return;

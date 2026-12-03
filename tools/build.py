@@ -47,7 +47,9 @@ sys.path.insert(0, str(ROOT / 'tools'))
 from check_content import GENERATED_MARKER  # noqa: E402
 
 LINUX = sys.platform.startswith('linux')
-DEFAULT_CLANG = (shutil.which('clang') or 'clang') if LINUX else r'C:\Program Files\LLVM\bin\clang.exe'
+DARWIN = sys.platform == 'darwin'
+POSIX = LINUX or DARWIN
+DEFAULT_CLANG = (shutil.which('clang') or 'clang') if POSIX else r'C:\Program Files\LLVM\bin\clang.exe'
 # Generated code: TotK Recomp tools/build_game.py GEN_FLAGS @ ae30a61 (LAS Recomp's flags plus -march).
 # fastball: -O2 instead of TotK's -O1. In a match at an unlocked frame rate the game's own code (main thread and
 # its three job workers) holds the frame, not the GPU; -O2 gave 3-6% more fps in every game state measured on
@@ -82,7 +84,12 @@ LINUX_ONLY = ['*_sdl.c', '*_sdl.cpp', 'linux.c']
 
 
 def for_this_os(p):
-    other = WIN_ONLY if LINUX else LINUX_ONLY
+    if DARWIN:
+        other = WIN_ONLY + ['linux.c', 'prof_win.c']
+    elif LINUX:
+        other = WIN_ONLY + ['darwin.c', 'prof_win.c']
+    else:
+        other = LINUX_ONLY + ['darwin.c']
     return not any(fnmatch.fnmatch(p.name, pat) for pat in other)
 
 
@@ -230,14 +237,14 @@ def main():
         if not a.make_runtime_lib:
             rt_srcs.append(glue)
     gen_srcs = [] if a.make_runtime_lib else sorted(p for name in linked for p in (gen / name).glob('*.c'))
-    if not (deps / 'include' / 'vulkan' / 'vulkan.h').is_file() or (not LINUX and not (deps / 'lib' / 'vulkan-1.lib').is_file()):
+    if not (deps / 'include' / 'vulkan' / 'vulkan.h').is_file() or (not POSIX and not (deps / 'lib' / 'vulkan-1.lib').is_file()):
         raise SystemExit(f'{deps} is missing the Vulkan headers and import library: run tools/fetch_deps.py')
-    if not (deps / 'include' / 'SDL3' / 'SDL.h').is_file() or (not LINUX and not (deps / 'bin' / 'SDL3.dll').is_file()):
+    if not DARWIN and (not (deps / 'include' / 'SDL3' / 'SDL.h').is_file() or (not LINUX and not (deps / 'bin' / 'SDL3.dll').is_file())):
         raise SystemExit(f'{deps} is missing SDL3 (controllers): run tools/fetch_deps.py')
     # runtime/mlb/hid.c loads SDL3.dll from mlb.exe's folder at run time. A running game holds it: keep the old copy then.
-    # On Linux mlb links the system's libSDL3.so.0.
+    # On Linux/macOS mlb links the system's libSDL3.
     sdl_src, sdl_dst = deps / 'bin' / 'SDL3.dll', out / 'SDL3.dll'
-    if not LINUX and not a.make_runtime_lib and (not sdl_dst.is_file() or sdl_dst.read_bytes() != sdl_src.read_bytes()):
+    if not POSIX and not a.make_runtime_lib and (not sdl_dst.is_file() or sdl_dst.read_bytes() != sdl_src.read_bytes()):
         try:
             shutil.copyfile(sdl_src, sdl_dst)
         except OSError as e:
@@ -255,14 +262,23 @@ def main():
         if ' ' in d:
             raise SystemExit(f'{d}: keep --gen, --out and --deps inside the repository (or the release folder), '
                              'without spaces')
-    exe = out / ('mlb' if LINUX else 'mlb.exe')
+    exe = out / ('mlb' if POSIX else 'mlb.exe')
     bin_dir = Path(a.clang).parent
-    march = f'-march=x86-64-{a.cpu}'
-    gen_flags = set_march(GEN_FLAGS, march)
-    rt_flags = set_march(RT_FLAGS, march) + [f'-DRT_CPU_LEVEL={cpu_level}']
-    cxx_flags = set_march(CXX_FLAGS, march) + [f'-DRT_CPU_LEVEL={cpu_level}']
+    if DARWIN:
+        hb = os.environ.get('HOMEBREW_PREFIX') or ('/opt/homebrew' if Path('/opt/homebrew').is_dir() else '/usr/local')
+        gen_flags = ['-O2', '-fno-strict-aliasing', '-Wno-return-type', '-Wno-unused-label', '-fvisibility=hidden',
+                     '-arch', 'arm64', '-ffixed-x15']
+        rt_flags = ['-O2', '-g', '-Wall', '-Wno-unused-function', '-fno-strict-aliasing', '-arch', 'arm64',
+                    '-std=gnu11', f'-I{hb}/include']
+        cxx_flags = ['-O2', '-g', '-std=c++17', '-arch', 'arm64', '-Wno-nullability-completeness',
+                     f'-I{hb}/include']
+    else:
+        march = f'-march=x86-64-{a.cpu}'
+        gen_flags = set_march(GEN_FLAGS, march)
+        rt_flags = set_march(RT_FLAGS, march) + [f'-DRT_CPU_LEVEL={cpu_level}']
+        cxx_flags = set_march(CXX_FLAGS, march) + [f'-DRT_CPU_LEVEL={cpu_level}']
     pgo_link, pgo_dep = '', ''
-    profile = None if a.pgo in ('off', 'gen') else RUNTIME_PROFILE if a.pgo == 'auto' else Path(a.pgo).resolve()
+    profile = None if (DARWIN or a.pgo in ('off', 'gen')) else RUNTIME_PROFILE if a.pgo == 'auto' else Path(a.pgo).resolve()
     if a.pgo == 'gen':
         # the counts go to <mlb.exe's folder>/pgo every minute and at exit (runtime/core/platform/win32.c)
         pgo_flags = ['-fprofile-generate', '-DTOTK_PGO_GEN']
@@ -281,7 +297,15 @@ def main():
         rt_flags += pgo_flags + PGO_NAMES
         cxx_flags += pgo_flags + PGO_NAMES
     vulkan = rel(deps / 'lib' / 'vulkan-1.lib')
-    if LINUX:
+    if DARWIN:
+        hb = os.environ.get('HOMEBREW_PREFIX') or ('/opt/homebrew' if Path('/opt/homebrew').is_dir() else '/usr/local')
+        clangxx = Path(a.clang).with_name(Path(a.clang).name.replace('clang', 'clang++'))
+        link = (f'"{clangxx.as_posix()}" -arch arm64 -g @$out.rsp -o $out -L{hb}/lib '
+                f'-Wl,-rpath,{hb}/lib -Wl,-rpath,@executable_path '
+                f'-lvulkan -lSDL3 -lm -lpthread -framework CoreFoundation -framework Foundation')
+        rc = 'true'
+        ar = 'ar'
+    elif LINUX:
         # $ORIGIN: a libSDL3.so.0 next to mlb comes before the system's (a release's own copy). libstdc++ static: the
         # menu's C++ needs no particular one on the player's system.
         clangxx = Path(a.clang).with_name(Path(a.clang).name.replace('clang', 'clang++'))
@@ -307,7 +331,7 @@ def main():
                 f'"{compiler_rt(a.clang)}" {vulkan} '
                 f'-Wl,/STACK:8388608 -Wl,/errorlimit:0 -Wl,/MAP:{rel(out)}/mlb.map')
         rc = f'"{(bin_dir / "llvm-rc.exe").as_posix()}" /nologo /I runtime/mlb /FO $out $in'
-    if not LINUX:
+    if not POSIX:
         ar = f'"{(bin_dir / "llvm-ar.exe").as_posix()}"'
     lines = [f'# {GENERATED_MARKER}: written by tools/build.py', f'builddir = {rel(out)}', f'cc = "{Path(a.clang).as_posix()}"',
              f'genflags = {" ".join(gen_flags)} {" ".join(inc_gen)}',
@@ -323,7 +347,7 @@ def main():
              '  deps = gcc', '  description = CXX $in',
              'rule rc', f'  command = {rc}', '  description = RC $in',
              # a fresh archive each time, so a removed source leaves no stale member
-             'rule ar', (f'  command = rm -f $out && {ar} rcs $out @$out.rsp' if LINUX else
+             'rule ar', (f'  command = rm -f $out && {ar} rcs $out @$out.rsp' if POSIX else
                          f'  command = cmd /c del /q "$out" 2>nul & {ar} rcs $out @$out.rsp'), '  rspfile = $out.rsp',
              '  rspfile_content = $in', '  description = AR $out',
              'rule link', f'  command = {link}', '  rspfile = $out.rsp', '  rspfile_content = $in',
@@ -333,10 +357,10 @@ def main():
         sub = s.relative_to(ROOT) if s.is_relative_to(ROOT) else Path(s.name)
         o = out / "obj" / "rt" / sub.with_suffix(".o")
         lines.append(f'build {ninja_path(o)}: {"cxx_rt" if s.suffix == ".cpp" else "cc_rt"} {ninja_path(s)}{pgo_dep}')
-        if sub.as_posix() in BASELINE_SOURCES:
+        if not DARWIN and sub.as_posix() in BASELINE_SOURCES:
             lines.append(f'  rtflags = {" ".join(set_march(rt_flags, "-march=x86-64"))} {" ".join(inc_rt)}')
         objs.append(o)
-    if not a.runtime_lib and not LINUX:   # the icon and the manifest (runtime/mlb/mlb.rc); a prebuilt library holds them
+    if not a.runtime_lib and not POSIX:   # the icon and the manifest (runtime/mlb/mlb.rc); a prebuilt library holds them
         res = out / 'obj' / 'rt' / ('mlb.res.o' if mingw else 'mlb.res')
         lines.append(f'build {ninja_path(res)}: rc runtime/mlb/mlb.rc | runtime/mlb/mlb.manifest runtime/mlb/mlb.ico')
         objs.append(res)
